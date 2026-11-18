@@ -175,3 +175,76 @@ lo_query->if_rap_query_provider~select(
 - `GET_DATA` の通常SQLは、Managed RAP のトランザクションバッファにある未保存変更を自動的には参照しない。
 - Query Provider側ではフィルタ、ソート、ページング、件数要求、権限、例外処理を適切に扱う。上記は共通化の骨格だけを示す。
 - `LEFT JOIN` と `CASE` の計算キーを含むCDSを使う場合は、`READ ENTITIES` と直接SQLのSQLトレース（ST05）を比較し、同じ結果でも実行SQLが違う可能性を確認する。
+
+
+---
+
+## 6. 追加比較：共通メソッドを置く場所による2パターン
+
+> **区切り：パターンAはBehavior Implementation内だけで利用、パターンBはQuery ProviderとActionの両方から利用。**
+
+### パターンA：Behavior Implementation（Behavior Pool）内に共通メソッドを置く
+
+Actionだけで共通処理を利用する場合。次はBehavior Poolのローカルハンドラークラスの概念例。
+
+```abap
+CLASS lhc_doc DEFINITION INHERITING FROM cl_abap_behavior_handler.
+  PRIVATE SECTION.
+    METHODS execute_action FOR MODIFY
+      IMPORTING keys FOR ACTION Doc~execute_action.
+
+    METHODS get_data
+      IMPORTING it_company_codes TYPE RANGE OF bukrs
+      RETURNING VALUE(rt_docs) TYPE zcl_doc_common=>tt_doc.
+ENDCLASS.
+
+CLASS lhc_doc IMPLEMENTATION.
+  METHOD get_data.
+    SELECT document_no AS DocumentNo,
+           company_code AS CompanyCode,
+           amount       AS Amount
+      FROM zdoc_table
+      WHERE company_code IN @it_company_codes
+      INTO CORRESPONDING FIELDS OF TABLE @rt_docs.
+    DELETE rt_docs WHERE Amount = 0.
+  ENDMETHOD.
+
+  METHOD execute_action.
+    DATA lr_bukrs TYPE RANGE OF bukrs.
+    lr_bukrs = VALUE #( ( sign = 'I' option = 'EQ' low = '1000' ) ).
+
+    " 同じローカルハンドラー内なので直接呼び出せる
+    DATA(lt_docs) = get_data( it_company_codes = lr_bukrs ).
+    " lt_docsを利用してAction処理（必要ならresult等を設定）
+  ENDMETHOD.
+ENDCLASS.
+```
+
+※上記は型を簡潔に示すため、前節の公開型 `zcl_doc_common=>tt_doc` を使用している。パターンAだけを採用する場合は、Behavior Pool内に独自のテーブル型を定義してもよい。Action名・型は実際のBDEFに合わせる。
+
+**制約：** 別の独立クラス `ZCL_DOC_QUERY` から、ローカルハンドラー `LHC_DOC` の `GET_DATA` を直接呼ぶことはできない。
+
+### パターンB：独立した共通クラスを置く（両方から利用）
+
+第5節の構成。共通の `ZCL_DOC_COMMON=>GET_DATA` を呼び出す。
+
+```abap
+" ZCL_DOC_QUERY（IF_RAP_QUERY_PROVIDER~SELECT）内
+DATA(lt_query_data) = zcl_doc_common=>get_data(
+  it_company_codes = lr_bukrs ).
+
+" ------------------------------------------------------------
+" 別クラス：Behavior PoolのActionメソッド内
+" ------------------------------------------------------------
+DATA(lt_action_data) = zcl_doc_common=>get_data(
+  it_company_codes = lr_bukrs ).
+```
+
+**こちらが、Custom EntityのQuery ProviderとRAP Actionで取得・加工ロジックを共有したい場合の推奨構成。** Query Provider側のページング・ODataレスポンス設定はQuery Providerに残す。
+
+| 比較 | パターンA：Behavior Pool内 | パターンB：独立共通クラス |
+|---|---|---|
+| Actionから呼ぶ | 可能 | 可能 |
+| 独立したQuery Providerから呼ぶ | 通常不可 | 可能 |
+| 適する用途 | Action内部だけで再利用 | ActionとCustom Entityで再利用 |
+
