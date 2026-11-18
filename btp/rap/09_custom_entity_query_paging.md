@@ -92,3 +92,86 @@ ENDCLASS.
 - CDS Custom Entity: ODataに公開する構造を定義。データ取得は `IF_RAP_QUERY_PROVIDER~SELECT` に実装。
 - Unmanaged BOのBehavior `READ`: Custom Entity Query Providerとは別物。
 - List Reportの独自更新Actionとの組み合わせは、BO設計・サービス公開・トランザクション制約を別途検討する。
+
+
+## 5. Action から Query Provider と同じ処理を呼ぶ（CLASS-METHODS）
+
+### 結論
+`IF_RAP_QUERY_PROVIDER~SELECT` は OData の Custom Entity 読み取り時に RAP が呼び出すメソッドで、`io_request` と `io_response` が必要。Action から **その SELECT メソッドを普通のデータ取得関数として直接呼ぶ設計は推奨しない**。代わりに **Query Provider の中身（DB取得・加工）を共通の静的メソッドに分離**し、両方から呼ぶ。以下は第2節の代替構成の学習例（`zdoc_table` 等は仮の名前）。
+
+### 5.1 共通クラス：ZCL_DOC_COMMON
+
+```abap
+CLASS zcl_doc_common DEFINITION PUBLIC FINAL CREATE PUBLIC.
+  PUBLIC SECTION.
+    TYPES tt_doc TYPE STANDARD TABLE OF zce_doc WITH EMPTY KEY.
+    CLASS-METHODS get_data
+      IMPORTING it_company_codes TYPE RANGE OF bukrs
+      RETURNING VALUE(rt_docs) TYPE tt_doc.
+ENDCLASS.
+
+CLASS zcl_doc_common IMPLEMENTATION.
+  METHOD get_data.
+    SELECT document_no AS DocumentNo,
+           company_code AS CompanyCode,
+           amount       AS Amount
+      FROM zdoc_table
+      WHERE company_code IN @it_company_codes
+      INTO CORRESPONDING FIELDS OF TABLE @rt_docs.
+
+    " 画面・Actionで共有する加工
+    DELETE rt_docs WHERE Amount = 0.
+  ENDMETHOD.
+ENDCLASS.
+```
+
+### 5.2 Query Provider の SELECT から呼ぶ
+
+第2節の `IF_RAP_QUERY_PROVIDER~SELECT` 内のDB検索・加工部分を、次の呼び出しに置き換える（`lr_bukrs` は第2節と同様に `io_request` から取得済みとする）。
+
+```abap
+DATA(lt_result) = zcl_doc_common=>get_data(
+  it_company_codes = lr_bukrs ).
+
+" この後、第2節と同様に：
+" ソート → 総件数設定 → ページング → io_response->set_data( lt_page )
+```
+
+### 5.3 Managed RAP Action から呼ぶ
+
+以下は Action 実装メソッド内の抜粋。実際には `keys` から必要な条件を組み立て、`result`・`reported`・`failed` をActionの仕様に合わせて設定する。
+
+```abap
+METHOD execute_action.
+  DATA lr_bukrs TYPE RANGE OF bukrs.
+  lr_bukrs = VALUE #(
+    ( sign = 'I' option = 'EQ' low = '1000' ) ).
+
+  DATA(lt_docs) = zcl_doc_common=>get_data(
+    it_company_codes = lr_bukrs ).
+
+  " lt_docs を使ってActionの後続処理を実行
+ENDMETHOD.
+```
+
+### 5.4 「Query Provider の SELECT メソッド自体」を呼ぶ場合は？
+
+技術的にはインターフェースメソッドを呼び出すABAP構文はある。
+
+```abap
+DATA(lo_query) = NEW zcl_doc_query( ).
+
+" io_request と io_response は IF_RAP_QUERY_REQUEST /
+" IF_RAP_QUERY_RESPONSE に対応する実装オブジェクトが必要。
+" 通常のAction内には用意されていない。
+lo_query->if_rap_query_provider~select(
+  io_request  = lo_request
+  io_response = lo_response ).
+```
+
+**この断片はそのまま動くAction実装ではない。** `lo_request` と `lo_response` を用意する必要があり、RAPのOData要求・ページング・フィルタ・レスポンスを自前で模倣するのは複雑。**Actionから直接呼ぶべきなのは上記の `GET_DATA`。** Custom Entityの `SELECT` をRAPに自動実行させたい場合は、公開済みODataエンティティにGETリクエストを送る。
+
+### 5.5 注意点
+- `GET_DATA` の通常SQLは、Managed RAP のトランザクションバッファにある未保存変更を自動的には参照しない。
+- Query Provider側ではフィルタ、ソート、ページング、件数要求、権限、例外処理を適切に扱う。上記は共通化の骨格だけを示す。
+- `LEFT JOIN` と `CASE` の計算キーを含むCDSを使う場合は、`READ ENTITIES` と直接SQLのSQLトレース（ST05）を比較し、同じ結果でも実行SQLが違う可能性を確認する。
