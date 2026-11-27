@@ -131,3 +131,71 @@ sap.ui.define([
 
 ## 6. 確認状況
 Fiori Elements OData V4 向けの差分サンプル。実際の UI5 バージョンでカスタムセクションのイベント指定、Draft 更新タイミング、ページ遷移を確認すること。実機テスト未実施。
+
+
+## 7. 方法B：フロント側の既存テーブルから取得（追加の OData READ なし）
+
+### 7.1 先に確認する懸念点
+
+ページングや仮想スクロールにより、全100件のうち20件しか読み込まれていない場合、残り80件は集計できない。表示件数と読み込み件数も必ずしも一致しない。getCurrentContexts() は現在のコントロールが要求した範囲の Context を返すもので、全キャッシュや全明細を返す保証はない。
+
+フィルターによる除外、未確定の入力値、作成・削除処理中の行にも注意する。全明細が必要な場合は原則として前述の方法Aを使用する。方法Bは全件が現在の binding 範囲に存在することを確認できる場合、または読み込み済み範囲だけの集計でよい場合に使う。
+
+### 7.2 サンプルソース
+
+既存のテーブルの OData V4 ListBinding を引数に渡す。以下は整数数量の集計例。requestContexts や getContexts を呼ばず、新しい READ を要求しない。
+
+```javascript
+function calculateLoadedRows(oBinding, oResultModel) {
+  const rows = oBinding.getCurrentContexts();
+  let total = 0;
+  for (const ctx of rows) {
+    if (!ctx || ctx.isDeleted()) {
+      throw new Error("明細の読み込み・削除処理を確認してください");
+    }
+    const raw = ctx.getProperty("Quantity");
+    const qty = Number(raw);
+    if (raw == null || raw === "" ||
+        !Number.isSafeInteger(qty) ||
+        !Number.isSafeInteger(total + qty)) {
+      throw new Error("数量が未取得または不正です");
+    }
+    total += qty;
+  }
+  const complete = oBinding.isLengthFinal() &&
+    rows.length === oBinding.getLength() &&
+    new Set(rows.map(ctx => ctx.getPath())).size === rows.length;
+  oResultModel.setProperty("/total", total);
+  oResultModel.setProperty("/loadedCount", rows.length);
+  oResultModel.setProperty("/bindingRangeComplete", complete);
+  return { total, complete };
+}
+```
+
+既存テーブルの取得例（oTable は公開 API で取得したテーブル）：
+
+```javascript
+// sap.m.Table: items、sap.ui.table.Table: rows
+const oBinding = oTable.getBinding("items") ||
+                 oTable.getBinding("rows");
+if (!oBinding) {
+  throw new Error("明細 Binding が取得できません");
+}
+const result = calculateLoadedRows(oBinding, oResultModel);
+if (!result.complete) {
+  // 全件合計として表示しない。部分合計と明示する。
+}
+```
+
+Fiori Elements V4 の生成テーブルについては、利用中の UI5 バージョンで公開されている Table API / Extension API から対象 binding を取得すること。上記 oTable は取得済みの通常の UI5 テーブルを想定した例であり、生成された内部コントロール ID や private API に依存しないこと。完全性フラグは現在の binding の範囲についての簡易チェックであり、フィルターなしの全明細や処理中の Draft 変更まで保証しない。全件集計が必須なら、不完全な場合は結果を破棄する。実機テスト未実施。
+
+### 7.3 比較
+
+| 項目 | 方法A：OData 全件取得 | 方法B：既存 binding |
+|---|---|---|
+| 追加 READ | あり得る | 集計処理では要求しない |
+| ページング | 全ページを取得 | 現在の範囲のみ |
+| 未送信変更 | 反映されない場合あり | モデルに反映済みなら取得可能 |
+| 全件集計 | 推奨 | 全件存在を確認できる場合のみ |
+| 計算結果の DB 保存 | なし | なし |
+
