@@ -33,6 +33,34 @@ annotate entity ZC_TRAVEL with
 ## 列の個人設定
 lineItem を省略しても列追加候補から必ず消えるとは限らない。Fiori elements のバージョンとテーブル設定に依存するため実機確認し、必要ならフロント側の personalization 設定・拡張で対象列を除外する。RAP 側の注釈だけで完全に制御できるとは断定しない。
 
+## フロントエンド実装：manifest.json
+
+SAP Fiori elements for OData V4 の標準設定で、対象列のみを個人設定候補から除外できる。JavaScript 拡張は原則不要。
+
+既存の manifest.json の sap.ui5 > routing > targets > TravelList > options > settings に以下の controlConfiguration をマージする。TravelList は実際の List Report ターゲット名に置き換える。
+
+```json
+{
+  "controlConfiguration": {
+    "@com.sap.vocabularies.UI.v1.LineItem": {
+      "columns": {
+        "Property::Remarks": {
+          "availability": "Hidden"
+        }
+      }
+    }
+  }
+}
+```
+
+上記は LineItem に含まれない追加候補プロパティを想定したキーの例。実際の生成列キーを確認する。LineItem の DataField として定義された列の場合は DataField::Remarks が該当する場合がある。LineItem に qualifier がある場合は controlConfiguration のキーにも反映する。
+
+他の列の個人設定は維持する。Object Page のターゲットにはこの設定を追加しない。既存の保存済みバリアントをリセットして確認する。
+
+期待結果：List Report 一覧・列追加候補・フィルター追加候補には備考なし。Object Page の基本情報には備考あり、編集・保存可能。対象 UI5 バージョンでの動作確認は未実施。これは UI 表示制御であり、OData のアクセス権限制御ではない。
+
+公式参考資料：[SAP - Enabling Table Personalization](https://github.com/SAP-docs/sapui5/blob/main/docs/06_SAP_Fiori_Elements/enabling-table-personalization-3e2b4d2.md)
+
 ## サンプルデータと確認
 TravelId=1001、Remarks=確認済み。List Report から詳細を開き、備考を変更して Draft 保存・Activate し、永続テーブルを確認する。一覧列設定とフィルター追加画面にも Remarks がないか確認する。
 
